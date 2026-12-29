@@ -497,6 +497,11 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
     var dirty = true;
     var running = true;
     var strip_keep_icc = app_state.keep_icc_on_strip;
+    var hovered_btn: ?gl.ButtonId = null;
+    var pressed_btn: ?gl.ButtonId = null;
+    var ui_drag_blocked = false;
+    var hover_in_toolbar = false;
+    var bar_currently_visible = true;
 
     if (has_images) {
         scheduleWindow(&cache, &scan_list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
@@ -559,7 +564,178 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
                     }
                     dirty = true;
                 },
+                .pointer_move => |pm| {
+                    const layout = gl.computeUiLayout(
+                        @floatFromInt(wl.bufferWidth()),
+                        @floatFromInt(wl.bufferHeight()),
+                        wl.scale_factor,
+                        fit_mode,
+                        strip_keep_icc,
+                        app_state.backdrop,
+                    );
+                    const new_hover = layout.hitTest(pm.cursor_x, pm.cursor_y, overlay_mode, bar_currently_visible or hover_in_toolbar);
+                    const new_in_bar = pm.cursor_x >= 0 and pm.cursor_y >= 0 and layout.toolbar_rect.contains(pm.cursor_x, pm.cursor_y);
+                    if (new_hover != hovered_btn or new_in_bar != hover_in_toolbar) {
+                        hovered_btn = new_hover;
+                        hover_in_toolbar = new_in_bar;
+                        dirty = true;
+                    }
+                    if (new_in_bar or new_hover != null) {
+                        last_activity_ms = t_now;
+                    }
+                },
+                .pointer_button => |pb| {
+                    if (pb.button != 272) continue;
+                    const layout = gl.computeUiLayout(
+                        @floatFromInt(wl.bufferWidth()),
+                        @floatFromInt(wl.bufferHeight()),
+                        wl.scale_factor,
+                        fit_mode,
+                        strip_keep_icc,
+                        app_state.backdrop,
+                    );
+                    const show_bar = bar_currently_visible or hover_in_toolbar or (t_now < toast_until_ms) or !has_images;
+                    const hit = layout.hitTest(pb.cursor_x, pb.cursor_y, overlay_mode, show_bar);
+                    const over_ui = layout.isOverInteractiveUi(pb.cursor_x, pb.cursor_y, overlay_mode, show_bar);
+                    if (pb.pressed) {
+                        ui_drag_blocked = over_ui;
+                        if (hit) |btn| {
+                            pressed_btn = btn;
+                            last_activity_ms = t_now;
+                            dirty = true;
+                        } else if (over_ui) {
+                            pressed_btn = null;
+                            last_activity_ms = t_now;
+                            dirty = true;
+                        } else {
+                            pressed_btn = null;
+                        }
+                    } else {
+                        const was_pressed = pressed_btn;
+                        pressed_btn = null;
+                        ui_drag_blocked = false;
+                        dirty = true;
+                        if (was_pressed != null and was_pressed == hit) {
+                            const btn = was_pressed.?;
+                            last_activity_ms = t_now;
+                            const bw_f: f64 = @floatFromInt(wl.bufferWidth());
+                            const bh_f: f64 = @floatFromInt(wl.bufferHeight());
+                            switch (btn) {
+                                .prev => if (scan_list.len() > 0) {
+                                    current_idx = (current_idx + scan_list.len() - 1) % scan_list.len();
+                                    user_rot = 0;
+                                    fit_mode = true;
+                                    inspector_scroll = 0;
+                                    readInitialMetadata(io, scan_list.items.items[current_idx].path, &active_meta);
+                                    const tstr = std.fmt.bufPrintSentinel(&title_buf, "lumen — {s}", .{scan_list.items.items[current_idx].name}, 0) catch "lumen";
+                                    wl.setTitle(tstr);
+                                    scheduleWindow(&cache, &scan_list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
+                                },
+                                .next => if (scan_list.len() > 0) {
+                                    current_idx = (current_idx + 1) % scan_list.len();
+                                    user_rot = 0;
+                                    fit_mode = true;
+                                    inspector_scroll = 0;
+                                    readInitialMetadata(io, scan_list.items.items[current_idx].path, &active_meta);
+                                    const tstr = std.fmt.bufPrintSentinel(&title_buf, "lumen — {s}", .{scan_list.items.items[current_idx].name}, 0) catch "lumen";
+                                    wl.setTitle(tstr);
+                                    scheduleWindow(&cache, &scan_list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
+                                },
+                                .zoom_out => {
+                                    zoom = gl.zoomAnchored(zoom, bw_f * 0.5, bh_f * 0.5, bw_f, bh_f, zoom.scale / 1.2);
+                                    fit_mode = false;
+                                },
+                                .zoom_in => {
+                                    zoom = gl.zoomAnchored(zoom, bw_f * 0.5, bh_f * 0.5, bw_f, bh_f, zoom.scale * 1.2);
+                                    fit_mode = false;
+                                },
+                                .zoom_toggle => {
+                                    if (fit_mode) {
+                                        fit_mode = false;
+                                        zoom = gl.zoomAnchored(zoom, bw_f * 0.5, bh_f * 0.5, bw_f, bh_f, 1.0);
+                                    } else {
+                                        fit_mode = true;
+                                        zoom.scale = gl.computeFitScale(renderer.img_w, renderer.img_h, bw_f, bh_f, renderer.exif_orientation, user_rot);
+                                        zoom.pan_x = 0;
+                                        zoom.pan_y = 0;
+                                    }
+                                },
+                                .rot_left => {
+                                    user_rot = user_rot -% 1;
+                                    if (fit_mode) {
+                                        zoom.scale = gl.computeFitScale(renderer.img_w, renderer.img_h, bw_f, bh_f, renderer.exif_orientation, user_rot);
+                                    }
+                                },
+                                .rot_right => {
+                                    user_rot = user_rot +% 1;
+                                    if (fit_mode) {
+                                        zoom.scale = gl.computeFitScale(renderer.img_w, renderer.img_h, bw_f, bh_f, renderer.exif_orientation, user_rot);
+                                    }
+                                },
+                                .backdrop => app_state.backdrop = app_state.backdrop.next(),
+                                .info => {
+                                    inspector_scroll = 0;
+                                    overlay_mode = if (overlay_mode == .inspector) .none else .inspector;
+                                },
+                                .strip => if (scan_list.len() > 0) {
+                                    strip_keep_icc = app_state.keep_icc_on_strip;
+                                    overlay_mode = .strip_prompt;
+                                },
+                                .fullscreen => wl.toggleFullscreen(),
+                                .drawer_copy => {
+                                    var aw: std.Io.Writer.Allocating = .init(allocator);
+                                    metadata.formatReport(&active_meta, &aw.writer) catch {};
+                                    if (aw.toOwnedSlice()) |txt| {
+                                        wl.copyClipboard(txt);
+                                        allocator.free(txt);
+                                        const m = "Copied metadata report to clipboard";
+                                        @memcpy(toast_buf[0..m.len], m);
+                                        toast_len = m.len;
+                                        toast_until_ms = t_now + 1800;
+                                    } else |_| {}
+                                    aw.deinit();
+                                },
+                                .drawer_close => overlay_mode = .none,
+                                .prompt_strip => {
+                                    overlay_mode = .none;
+                                    if (scan_list.len() > 0) {
+                                        if (allocator.create(StripTaskCtx)) |ctx| {
+                                            if (allocator.dupe(u8, scan_list.items.items[current_idx].path)) |pdup| {
+                                                ctx.* = .{
+                                                    .allocator = allocator,
+                                                    .io = io,
+                                                    .cache = &cache,
+                                                    .dir_index = current_idx,
+                                                    .path = pdup,
+                                                    .options = .{ .keep_icc = strip_keep_icc, .keep_orientation = false },
+                                                };
+                                                if (std.Thread.spawn(.{}, stripWorkerThread, .{ctx})) |thr| {
+                                                    thr.detach();
+                                                } else |_| {
+                                                    allocator.free(pdup);
+                                                    allocator.destroy(ctx);
+                                                }
+                                            } else |_| {
+                                                allocator.destroy(ctx);
+                                            }
+                                        } else |_| {}
+                                    }
+                                },
+                                .prompt_keep_icc => {
+                                    strip_keep_icc = !strip_keep_icc;
+                                    app_state.keep_icc_on_strip = strip_keep_icc;
+                                    const m = if (strip_keep_icc) "Strip mode: keep ICC ON" else "Strip mode: keep ICC OFF";
+                                    @memcpy(toast_buf[0..m.len], m);
+                                    toast_len = m.len;
+                                    toast_until_ms = t_now + 1800;
+                                },
+                                .prompt_cancel => overlay_mode = .none,
+                            }
+                        }
+                    }
+                },
                 .drag_pan => |dp| {
+                    if (ui_drag_blocked or pressed_btn != null) continue;
                     zoom.pan_x += dp.dx;
                     zoom.pan_y += dp.dy;
                     fit_mode = false;
@@ -567,6 +743,20 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
                     dirty = true;
                 },
                 .scroll => |sc| {
+                    const layout = gl.computeUiLayout(
+                        @floatFromInt(wl.bufferWidth()),
+                        @floatFromInt(wl.bufferHeight()),
+                        wl.scale_factor,
+                        fit_mode,
+                        strip_keep_icc,
+                        app_state.backdrop,
+                    );
+                    if (overlay_mode == .strip_prompt and layout.prompt_rect.contains(sc.cursor_x, sc.cursor_y)) {
+                        continue;
+                    }
+                    if (bar_currently_visible and layout.toolbar_rect.contains(sc.cursor_x, sc.cursor_y)) {
+                        continue;
+                    }
                     if (overlay_mode == .inspector) {
                         inspector_scroll = @max(0.0, inspector_scroll + sc.dy * 2.5);
                     } else {
@@ -747,7 +937,8 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
         }
         wl.events.clearRetainingCapacity();
 
-        const osd_visible = !has_images or (t_now - last_activity_ms) < 1800;
+        const osd_visible = !has_images or hover_in_toolbar or (t_now - last_activity_ms) < 1800;
+        bar_currently_visible = (t_now < toast_until_ms) or (app_state.osd_enabled and osd_visible);
         const active_toast = if (t_now < toast_until_ms)
             toast_buf[0..toast_len]
         else if (scan_list.len() == 0)
@@ -767,6 +958,11 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
                     .osd_enabled = app_state.osd_enabled,
                     .osd_visible = osd_visible,
                     .overlay_mode = overlay_mode,
+                    .fit_mode = fit_mode,
+                    .keep_icc = strip_keep_icc,
+                    .backdrop = app_state.backdrop,
+                    .hovered_btn = hovered_btn,
+                    .pressed_btn = pressed_btn,
                     .toast_text = active_toast,
                     .filename = if (scan_list.len() > 0) scan_list.items.items[current_idx].name else "",
                     .index = current_idx,

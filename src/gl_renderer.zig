@@ -296,10 +296,260 @@ pub const OverlayMode = enum {
     strip_prompt,
 };
 
+pub const Rect = struct {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+
+    pub fn contains(self: Rect, px: f32, py: f32) bool {
+        return px >= self.x and px < self.x + self.w and py >= self.y and py < self.y + self.h;
+    }
+
+    pub fn overlaps(self: Rect, other: Rect) bool {
+        return self.x < other.x + other.w and other.x < self.x + self.w and
+            self.y < other.y + other.h and other.y < self.y + self.h;
+    }
+};
+
+pub const ButtonId = enum {
+    prev,
+    next,
+    zoom_out,
+    zoom_toggle,
+    zoom_in,
+    rot_left,
+    rot_right,
+    backdrop,
+    info,
+    strip,
+    fullscreen,
+    drawer_copy,
+    drawer_close,
+    prompt_strip,
+    prompt_keep_icc,
+    prompt_cancel,
+};
+
+pub const ButtonSpec = struct {
+    id: ButtonId,
+    rect: Rect,
+    label: []const u8,
+    tooltip: []const u8,
+};
+
+pub const toolbar_button_count = 11;
+
+pub const UiLayout = struct {
+    toolbar_rect: Rect,
+    info_rect: Rect,
+    toolbar_buttons: [toolbar_button_count]ButtonSpec,
+    drawer_rect: Rect,
+    drawer_header_rect: Rect,
+    drawer_buttons: [2]ButtonSpec,
+    prompt_rect: Rect,
+    prompt_buttons: [3]ButtonSpec,
+
+    pub fn hitTest(self: *const UiLayout, px: f32, py: f32, mode: OverlayMode, show_toolbar: bool) ?ButtonId {
+        if (px < 0 or py < 0) return null;
+        if (mode == .strip_prompt) {
+            for (self.prompt_buttons) |b| {
+                if (b.rect.contains(px, py)) return b.id;
+            }
+            return null;
+        }
+        if (mode == .inspector) {
+            for (self.drawer_buttons) |b| {
+                if (b.rect.contains(px, py)) return b.id;
+            }
+            if (self.drawer_rect.contains(px, py)) return null;
+        }
+        if (show_toolbar) {
+            for (self.toolbar_buttons) |b| {
+                if (b.rect.contains(px, py)) return b.id;
+            }
+        }
+        return null;
+    }
+
+    pub fn isOverInteractiveUi(self: *const UiLayout, px: f32, py: f32, mode: OverlayMode, show_toolbar: bool) bool {
+        if (px < 0 or py < 0) return false;
+        if (mode == .strip_prompt and self.prompt_rect.contains(px, py)) return true;
+        if (mode == .inspector and self.drawer_rect.contains(px, py)) return true;
+        if (show_toolbar and self.toolbar_rect.contains(px, py)) return true;
+        return false;
+    }
+
+    pub fn findButton(self: *const UiLayout, id: ButtonId) ?ButtonSpec {
+        for (self.toolbar_buttons) |b| {
+            if (b.id == id) return b;
+        }
+        for (self.drawer_buttons) |b| {
+            if (b.id == id) return b;
+        }
+        for (self.prompt_buttons) |b| {
+            if (b.id == id) return b;
+        }
+        return null;
+    }
+};
+
+pub fn computeUiLayout(
+    fw_raw: f32,
+    fh_raw: f32,
+    sf_raw: f32,
+    fit_mode: bool,
+    keep_icc: bool,
+    backdrop: state.BackdropMode,
+) UiLayout {
+    const fw = @max(fw_raw, 1.0);
+    const fh = @max(fh_raw, 1.0);
+    const sf = @max(sf_raw, 0.5);
+
+    const bar_margin = @min(12.0 * sf, fw * 0.02);
+    const bar_w = @min(fw - bar_margin * 2.0, 1140.0 * sf);
+    const bar_h = 44.0 * sf;
+    const bar_x = (fw - bar_w) * 0.5;
+    const bar_y = fh - bar_h - 14.0 * sf;
+    const toolbar_rect = Rect{ .x = bar_x, .y = bar_y, .w = bar_w, .h = bar_h };
+
+    const wide = bar_w >= 780.0 * sf;
+    const pad_x = if (wide) 12.0 * sf else 8.0 * sf;
+    const gap = if (wide) 4.0 * sf else 2.0 * sf;
+    const btn_h = 30.0 * sf;
+    const btn_y = bar_y + (bar_h - btn_h) * 0.5;
+    const base_w = if (wide) 34.0 * sf else 24.0 * sf;
+    const toggle_w = if (wide) 46.0 * sf else 34.0 * sf;
+
+    var widths = [toolbar_button_count]f32{
+        base_w, base_w, base_w, toggle_w, base_w,
+        base_w, base_w, base_w, base_w, base_w, base_w,
+    };
+    var total_btns_w: f32 = gap * @as(f32, toolbar_button_count - 1);
+    for (widths) |w| total_btns_w += w;
+
+    // Shrink gracefully if viewport is extremely narrow (< 480 px)
+    const max_btns_w = @max(110.0, bar_w - pad_x * 2.0 - 80.0 * sf);
+    if (total_btns_w > max_btns_w) {
+        const avail_w = @max(110.0, bar_w - pad_x * 2.0 - gap * @as(f32, toolbar_button_count - 1));
+        const ratio = @min(1.0, avail_w / (total_btns_w - gap * @as(f32, toolbar_button_count - 1)));
+        total_btns_w = gap * @as(f32, toolbar_button_count - 1);
+        for (&widths) |*w| {
+            w.* = @max(8.0, w.* * ratio);
+            total_btns_w += w.*;
+        }
+    }
+
+    const btns_start_x = bar_x + bar_w - pad_x - total_btns_w;
+    const info_w = @max(0.0, btns_start_x - (bar_x + pad_x) - 8.0 * sf);
+    const info_rect = Rect{ .x = bar_x + pad_x, .y = bar_y, .w = info_w, .h = bar_h };
+
+    const bg_tip: []const u8 = switch (backdrop) {
+        .dark => "Backdrop: dark",
+        .light => "Backdrop: light",
+        .checker => "Backdrop: checker",
+    };
+
+    const defs = [toolbar_button_count]struct { id: ButtonId, label: []const u8, tip: []const u8 }{
+        .{ .id = .prev, .label = "<", .tip = "Prev" },
+        .{ .id = .next, .label = ">", .tip = "Next" },
+        .{ .id = .zoom_out, .label = "-", .tip = "Zoom out" },
+        .{ .id = .zoom_toggle, .label = if (fit_mode) "1:1" else "Fit", .tip = if (fit_mode) "100% zoom" else "Fit window" },
+        .{ .id = .zoom_in, .label = "+", .tip = "Zoom in" },
+        .{ .id = .rot_left, .label = "L", .tip = "Rotate -90" },
+        .{ .id = .rot_right, .label = "R", .tip = "Rotate +90" },
+        .{ .id = .backdrop, .label = "Bg", .tip = bg_tip },
+        .{ .id = .info, .label = "i", .tip = "Metadata" },
+        .{ .id = .strip, .label = "S", .tip = "Strip meta" },
+        .{ .id = .fullscreen, .label = "FS", .tip = "Fullscreen" },
+    };
+
+    var toolbar_buttons: [toolbar_button_count]ButtonSpec = undefined;
+    var bx = btns_start_x;
+    for (defs, 0..) |d, idx| {
+        toolbar_buttons[idx] = .{
+            .id = d.id,
+            .rect = .{ .x = bx, .y = btn_y, .w = widths[idx], .h = btn_h },
+            .label = d.label,
+            .tooltip = d.tip,
+        };
+        bx += widths[idx] + gap;
+    }
+
+    // Metadata inspector drawer & header buttons
+    const dw = @min(fw, @min(520.0 * sf, @max(320.0 * sf, fw * 0.65)));
+    const dx = fw - dw;
+    const dh_hdr = 46.0 * sf;
+    const drawer_rect = Rect{ .x = dx, .y = 0, .w = dw, .h = fh };
+    const drawer_header_rect = Rect{ .x = dx, .y = 0, .w = dw, .h = dh_hdr };
+    const db_h = 28.0 * sf;
+    const db_y = (dh_hdr - db_h) * 0.5;
+    const close_w = 64.0 * sf;
+    const copy_w = 56.0 * sf;
+    const d_gap = 6.0 * sf;
+    const close_x = dx + dw - 12.0 * sf - close_w;
+    const copy_x = close_x - d_gap - copy_w;
+    const drawer_buttons = [2]ButtonSpec{
+        .{ .id = .drawer_copy, .rect = .{ .x = copy_x, .y = db_y, .w = copy_w, .h = db_h }, .label = "Copy", .tooltip = "Copy report" },
+        .{ .id = .drawer_close, .rect = .{ .x = close_x, .y = db_y, .w = close_w, .h = db_h }, .label = "Close", .tooltip = "Close drawer" },
+    };
+
+    // Strip confirmation prompt & clickable buttons
+    const pw = @min(fw - 32.0 * sf, 480.0 * sf);
+    const ph = 116.0 * sf;
+    const px = (fw - pw) * 0.5;
+    const py = (fh - ph) * 0.5;
+    const prompt_rect = Rect{ .x = px, .y = py, .w = pw, .h = ph };
+    const p_pad = 16.0 * sf;
+    const p_gap = 10.0 * sf;
+    const pb_h = 34.0 * sf;
+    const pb_y = py + ph - p_pad - pb_h;
+    const inner_w = @max(120.0, pw - p_pad * 2.0 - p_gap * 2.0);
+    const strip_w = inner_w * 0.28;
+    const keep_w = inner_w * 0.44;
+    const cancel_w = inner_w * 0.28;
+    const prompt_buttons = [3]ButtonSpec{
+        .{
+            .id = .prompt_strip,
+            .rect = .{ .x = px + p_pad, .y = pb_y, .w = strip_w, .h = pb_h },
+            .label = "Strip",
+            .tooltip = "Confirm strip",
+        },
+        .{
+            .id = .prompt_keep_icc,
+            .rect = .{ .x = px + p_pad + strip_w + p_gap, .y = pb_y, .w = keep_w, .h = pb_h },
+            .label = if (keep_icc) "Keep ICC: ON" else "Keep ICC: OFF",
+            .tooltip = "Toggle keep ICC",
+        },
+        .{
+            .id = .prompt_cancel,
+            .rect = .{ .x = px + p_pad + strip_w + p_gap + keep_w + p_gap, .y = pb_y, .w = cancel_w, .h = pb_h },
+            .label = "Cancel",
+            .tooltip = "Cancel",
+        },
+    };
+
+    return .{
+        .toolbar_rect = toolbar_rect,
+        .info_rect = info_rect,
+        .toolbar_buttons = toolbar_buttons,
+        .drawer_rect = drawer_rect,
+        .drawer_header_rect = drawer_header_rect,
+        .drawer_buttons = drawer_buttons,
+        .prompt_rect = prompt_rect,
+        .prompt_buttons = prompt_buttons,
+    };
+}
+
 pub const OverlayState = struct {
     osd_enabled: bool = true,
     osd_visible: bool = true,
     overlay_mode: OverlayMode = .none,
+    fit_mode: bool = true,
+    keep_icc: bool = true,
+    backdrop: state.BackdropMode = .dark,
+    hovered_btn: ?ButtonId = null,
+    pressed_btn: ?ButtonId = null,
     toast_text: []const u8 = "",
     filename: []const u8 = "",
     index: usize = 0,
@@ -432,37 +682,157 @@ pub const GlRenderer = struct {
         }
     }
 
+    fn pushRoundedRect(self: *GlRenderer, x: f32, y: f32, w: f32, h: f32, radius_raw: f32, col: [4]f32) void {
+        if (w <= 0 or h <= 0) return;
+        const r = @min(radius_raw, @min(w, h) * 0.5);
+        if (r <= 0.5) {
+            self.pushRect(x, y, w, h, col);
+            return;
+        }
+        // Center horizontal band + top/bottom bands
+        self.pushRect(x, y + r, w, h - r * 2.0, col);
+        self.pushRect(x + r, y, w - r * 2.0, r, col);
+        self.pushRect(x + r, y + h - r, w - r * 2.0, r, col);
+
+        // 4 smooth rounded corners (5 segments each)
+        const segs: usize = 5;
+        const corners = [4]struct { cx: f32, cy: f32, start: f32 }{
+            .{ .cx = x + w - r, .cy = y + r, .start = -std.math.pi * 0.5 }, // top-right
+            .{ .cx = x + w - r, .cy = y + h - r, .start = 0.0 }, // bottom-right
+            .{ .cx = x + r, .cy = y + h - r, .start = std.math.pi * 0.5 }, // bottom-left
+            .{ .cx = x + r, .cy = y + r, .start = std.math.pi }, // top-left
+        };
+        for (corners) |cn| {
+            const center = UiVertex{ .x = cn.cx, .y = cn.cy, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
+            var i: usize = 0;
+            while (i < segs) : (i += 1) {
+                const a0 = cn.start + (std.math.pi * 0.5) * (@as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(segs)));
+                const a1 = cn.start + (std.math.pi * 0.5) * (@as(f32, @floatFromInt(i + 1)) / @as(f32, @floatFromInt(segs)));
+                const p0 = UiVertex{ .x = cn.cx + @cos(a0) * r, .y = cn.cy + @sin(a0) * r, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
+                const p1 = UiVertex{ .x = cn.cx + @cos(a1) * r, .y = cn.cy + @sin(a1) * r, .u = 0, .v = 0, .r = col[0], .g = col[1], .b = col[2], .a = col[3] };
+                self.ui_rects.appendSlice(self.allocator, &.{ center, p0, p1 }) catch {};
+            }
+        }
+    }
+
+    fn textAdvance(px_h: f32) f32 {
+        return px_h * (@as(f32, cell_w) / @as(f32, cell_h)) * 0.72;
+    }
+
+    fn pushButton(self: *GlRenderer, btn: ButtonSpec, font_px: f32, sf: f32, hovered: bool, pressed: bool, accent: bool) void {
+        const bg: [4]f32 = if (pressed)
+            (if (accent) .{ 0.85, 0.56, 0.14, 0.96 } else .{ 0.30, 0.38, 0.52, 0.96 })
+        else if (hovered)
+            (if (accent) .{ 0.96, 0.68, 0.22, 0.95 } else .{ 0.22, 0.26, 0.34, 0.95 })
+        else
+            (if (accent) .{ 0.72, 0.48, 0.12, 0.88 } else .{ 0.14, 0.16, 0.21, 0.90 });
+
+        const brd: [4]f32 = if (hovered or pressed)
+            .{ 0.55, 0.66, 0.86, 0.95 }
+        else if (accent)
+            .{ 0.98, 0.72, 0.25, 0.90 }
+        else
+            .{ 0.30, 0.34, 0.43, 0.85 };
+
+        const fg: [4]f32 = if (accent and !pressed)
+            .{ 0.06, 0.07, 0.09, 1.0 }
+        else
+            .{ 0.95, 0.96, 0.98, 1.0 };
+
+        const rad = 6.0 * sf;
+        self.pushRoundedRect(btn.rect.x - 1.0, btn.rect.y - 1.0, btn.rect.w + 2.0, btn.rect.h + 2.0, rad + 1.0, brd);
+        self.pushRoundedRect(btn.rect.x, btn.rect.y, btn.rect.w, btn.rect.h, rad, bg);
+
+        const lbl_px = @min(font_px * 0.92, btn.rect.h * 0.54);
+        const adv = textAdvance(lbl_px);
+        const tw = @as(f32, @floatFromInt(btn.label.len)) * adv;
+        const tx = btn.rect.x + (btn.rect.w - tw) * 0.5;
+        const ty = btn.rect.y + (btn.rect.h - lbl_px) * 0.5;
+        self.pushText(tx, ty, btn.label, lbl_px, fg);
+    }
+
     fn buildOverlayGeometry(self: *GlRenderer, fw: f32, fh: f32, sf: f32, ov: OverlayState) void {
         const white = [4]f32{ 0.95, 0.96, 0.98, 1.0 };
         const muted = [4]f32{ 0.68, 0.72, 0.78, 1.0 };
         const warn = [4]f32{ 0.98, 0.72, 0.25, 1.0 };
-        const panel_bg = [4]f32{ 0.08, 0.09, 0.11, 0.88 };
-        const border = [4]f32{ 0.28, 0.32, 0.40, 0.90 };
+        const panel_bg = [4]f32{ 0.08, 0.09, 0.11, 0.90 };
+        const header_bg = [4]f32{ 0.11, 0.12, 0.16, 0.96 };
+        const border = [4]f32{ 0.28, 0.32, 0.40, 0.92 };
         const font_px = 14.0 * sf;
         const line_h = 20.0 * sf;
 
-        if (ov.toast_text.len > 0 or (ov.osd_enabled and ov.osd_visible)) {
+        const layout = computeUiLayout(fw, fh, sf, ov.fit_mode, ov.keep_icc, ov.backdrop);
+        const show_bar = ov.toast_text.len > 0 or (ov.osd_enabled and ov.osd_visible);
+
+        // Floating clickable bottom toolbar
+        if (show_bar) {
+            const br = layout.toolbar_rect;
+            const rad = 10.0 * sf;
+            self.pushRoundedRect(br.x - 1.0, br.y - 1.0, br.w + 2.0, br.h + 2.0, rad + 1.0, border);
+            self.pushRoundedRect(br.x, br.y, br.w, br.h, rad, panel_bg);
+
+            // Left info readout (filename, index, resolution, zoom — or active toast)
             var buf: [256]u8 = undefined;
-            const pill_txt = if (ov.toast_text.len > 0)
+            const full_txt = if (ov.toast_text.len > 0)
                 ov.toast_text
-            else
+            else if (ov.total > 0)
                 std.fmt.bufPrint(&buf, "{s}  [{d}/{d}]  {d}x{d}  {d:.0}%{s}", .{
                     ov.filename,
-                    if (ov.total > 0) ov.index + 1 else 0,
+                    ov.index + 1,
                     ov.total,
                     ov.width,
                     ov.height,
                     ov.zoom * 100.0,
                     if (ov.is_preview) " (preview)" else "",
-                }) catch "";
-            const char_adv = font_px * (@as(f32, cell_w) / @as(f32, cell_h)) * 0.72;
-            const pw = @min(fw - 32.0 * sf, @as(f32, @floatFromInt(pill_txt.len)) * char_adv + 32.0 * sf);
-            const ph = 34.0 * sf;
-            const px = (fw - pw) * 0.5;
-            const py = fh - ph - 20.0 * sf;
-            self.pushRect(px - 1.0, py - 1.0, pw + 2.0, ph + 2.0, border);
-            self.pushRect(px, py, pw, ph, panel_bg);
-            self.pushText(px + 14.0 * sf, py + (ph - font_px) * 0.5, pill_txt, font_px, white);
+                }) catch ""
+            else
+                "No supported images found";
+
+            const adv = textAdvance(font_px * 0.92);
+            const max_chars: usize = @intFromFloat(@max(0.0, layout.info_rect.w / @max(adv, 1.0)));
+            const disp_txt = if (full_txt.len > max_chars and max_chars > 3)
+                full_txt[0..max_chars]
+            else if (max_chars >= full_txt.len)
+                full_txt
+            else
+                "";
+            if (disp_txt.len > 0) {
+                self.pushText(
+                    layout.info_rect.x,
+                    br.y + (br.h - font_px * 0.92) * 0.5,
+                    disp_txt,
+                    font_px * 0.92,
+                    if (ov.toast_text.len > 0) warn else white,
+                );
+            }
+
+            // Right clickable toolbar buttons
+            for (layout.toolbar_buttons) |btn| {
+                const hovered = ov.hovered_btn == btn.id;
+                const pressed = ov.pressed_btn == btn.id;
+                const active = (btn.id == .info and ov.overlay_mode == .inspector) or
+                    (btn.id == .strip and ov.overlay_mode == .strip_prompt);
+                self.pushButton(btn, font_px, sf, hovered, pressed, active);
+            }
+
+            // Tooltip pill above hovered toolbar button
+            if (ov.hovered_btn) |hid| {
+                for (layout.toolbar_buttons) |btn| {
+                    if (btn.id == hid and btn.tooltip.len > 0) {
+                        const t_px = 12.0 * sf;
+                        const t_adv = textAdvance(t_px);
+                        const tw = @as(f32, @floatFromInt(btn.tooltip.len)) * t_adv + 18.0 * sf;
+                        const th = 24.0 * sf;
+                        var tx = btn.rect.x + (btn.rect.w - tw) * 0.5;
+                        tx = std.math.clamp(tx, 6.0 * sf, @max(6.0 * sf, fw - tw - 6.0 * sf));
+                        const ty = br.y - th - 8.0 * sf;
+                        self.pushRoundedRect(tx - 1.0, ty - 1.0, tw + 2.0, th + 2.0, 6.0 * sf, border);
+                        self.pushRoundedRect(tx, ty, tw, th, 5.0 * sf, header_bg);
+                        self.pushText(tx + 9.0 * sf, ty + (th - t_px) * 0.5, btn.tooltip, t_px, white);
+                        break;
+                    }
+                }
+            }
         }
 
         if (ov.overlay_mode == .summary) {
@@ -470,12 +840,12 @@ pub const GlRenderer = struct {
             const ch = 178.0 * sf;
             const x = 16.0 * sf;
             const y = 16.0 * sf;
-            self.pushRect(x - 1, y - 1, cw + 2, ch + 2, border);
-            self.pushRect(x, y, cw, ch, panel_bg);
+            self.pushRoundedRect(x - 1, y - 1, cw + 2, ch + 2, 10.0 * sf, border);
+            self.pushRoundedRect(x, y, cw, ch, 9.0 * sf, panel_bg);
 
             var cy = y + 14.0 * sf;
             var lb: [128]u8 = undefined;
-            self.pushText(x + 14.0 * sf, cy, std.fmt.bufPrint(&lb, "{s}  ({d}/{d})", .{ ov.filename, ov.index + 1, ov.total }) catch "", font_px, white);
+            self.pushText(x + 14.0 * sf, cy, std.fmt.bufPrint(&lb, "{s}  ({d}/{d})", .{ ov.filename, if (ov.total > 0) ov.index + 1 else 0, ov.total }) catch "", font_px, white);
             cy += line_h;
             if (ov.meta) |m| {
                 self.pushText(x + 14.0 * sf, cy, std.fmt.bufPrint(&lb, "{s}  {d}x{d} ({d:.2} MP)  {d} B  {d:.0}%", .{ m.format.name(), m.width, m.height, m.megapixels(), m.file_size, ov.zoom * 100.0 }) catch "", font_px, muted);
@@ -499,78 +869,85 @@ pub const GlRenderer = struct {
         }
 
         if (ov.overlay_mode == .inspector) {
-            const dw = @min(520.0 * sf, fw * 0.65);
-            const dx = fw - dw;
-            self.pushRect(dx - 1, 0, dw + 1, fh, border);
-            self.pushRect(dx, 0, dw, fh, panel_bg);
+            const dr = layout.drawer_rect;
+            const hr = layout.drawer_header_rect;
+            self.pushRect(dr.x - 1, 0, dr.w + 1, dr.h, border);
+            self.pushRect(dr.x, 0, dr.w, dr.h, panel_bg);
 
-            var cy = 18.0 * sf - ov.inspector_scroll_px;
-            self.pushText(dx + 16.0 * sf, cy, "METADATA INSPECTOR  [c: copy, Esc: close]", font_px, white);
-            cy += line_h * 1.4;
+            // Sticky header with Copy and Close buttons
+            self.pushRect(hr.x, hr.y, hr.w, hr.h, header_bg);
+            self.pushRect(hr.x, hr.y + hr.h - 1.0, hr.w, 1.0, border);
+            self.pushText(hr.x + 16.0 * sf, (hr.h - font_px) * 0.5, "METADATA INSPECTOR", font_px, white);
+            for (layout.drawer_buttons) |btn| {
+                self.pushButton(btn, font_px, sf, ov.hovered_btn == btn.id, ov.pressed_btn == btn.id, false);
+            }
 
+            var cy = hr.h + 12.0 * sf - ov.inspector_scroll_px;
+            const clip_top = hr.h + 4.0 * sf;
             if (ov.meta) |m| {
                 var lb: [160]u8 = undefined;
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, "[File & Image]", white);
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "File: {s}", .{m.filename.slice()}) catch "", muted);
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Format: {s} ({s})", .{ m.format.name(), m.format.mimeType() }) catch "", muted);
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Size: {d} bytes", .{m.file_size}) catch "", muted);
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Dims: {d}x{d} ({d:.2} MP)", .{ m.width, m.height, m.megapixels() }) catch "", muted);
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Depth/Ch/Alpha: {d}-bit / {d}ch / {s}", .{ m.bit_depth, m.channels, if (m.has_alpha) "yes" else "no" }) catch "", muted);
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Meta Total: {d} bytes", .{m.metadata_bytes_total}) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, "[File & Image]", white);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "File: {s}", .{m.filename.slice()}) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Format: {s} ({s})", .{ m.format.name(), m.format.mimeType() }) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Size: {d} bytes", .{m.file_size}) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Dims: {d}x{d} ({d:.2} MP)", .{ m.width, m.height, m.megapixels() }) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Depth/Ch/Alpha: {d}-bit / {d}ch / {s}", .{ m.bit_depth, m.channels, if (m.has_alpha) "yes" else "no" }) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Meta Total: {d} bytes", .{m.metadata_bytes_total}) catch "", muted);
 
                 cy += line_h * 0.4;
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, "[Camera & Exposure]", white);
-                if (!m.make.isEmpty()) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Make: {s}", .{m.make.slice()}) catch "", muted);
-                if (!m.model.isEmpty()) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Model: {s}", .{m.model.slice()}) catch "", muted);
-                if (!m.lens_model.isEmpty()) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Lens: {s}", .{m.lens_model.slice()}) catch "", muted);
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Orientation: {d} ({s})", .{ m.orientation, metadata.orientationLabel(m.orientation) }) catch "", muted);
-                if (!m.date_time_original.isEmpty()) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Date: {s}", .{m.date_time_original.slice()}) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, "[Camera & Exposure]", white);
+                if (!m.make.isEmpty()) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Make: {s}", .{m.make.slice()}) catch "", muted);
+                if (!m.model.isEmpty()) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Model: {s}", .{m.model.slice()}) catch "", muted);
+                if (!m.lens_model.isEmpty()) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Lens: {s}", .{m.lens_model.slice()}) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Orientation: {d} ({s})", .{ m.orientation, metadata.orientationLabel(m.orientation) }) catch "", muted);
+                if (!m.date_time_original.isEmpty()) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Date: {s}", .{m.date_time_original.slice()}) catch "", muted);
                 if (m.has_exposure_time) {
                     var eb: [48]u8 = undefined;
-                    self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Shutter: {s}", .{metadata.formatExposureTime(&eb, m.exposure_time_num, m.exposure_time_den)}) catch "", muted);
+                    self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Shutter: {s}", .{metadata.formatExposureTime(&eb, m.exposure_time_num, m.exposure_time_den)}) catch "", muted);
                 }
-                if (m.has_fnumber) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Aperture: f/{d:.1}", .{m.fnumber}) catch "", muted);
-                if (m.has_iso) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "ISO: {d}", .{m.iso}) catch "", muted);
-                if (m.has_focal_length) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Focal: {d:.1} mm", .{m.focal_length}) catch "", muted);
+                if (m.has_fnumber) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Aperture: f/{d:.1}", .{m.fnumber}) catch "", muted);
+                if (m.has_iso) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "ISO: {d}", .{m.iso}) catch "", muted);
+                if (m.has_focal_length) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Focal: {d:.1} mm", .{m.focal_length}) catch "", muted);
 
                 cy += line_h * 0.4;
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, "[GPS]", if (m.has_gps) warn else white);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, "[GPS]", if (m.has_gps) warn else white);
                 if (m.has_gps) {
-                    self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, "Status: PRESENT (privacy-sensitive)", warn);
-                    if (m.has_gps_lat) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Lat: {d:.6}", .{m.gps_lat}) catch "", muted);
-                    if (m.has_gps_lon) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Lon: {d:.6}", .{m.gps_lon}) catch "", muted);
-                    if (m.has_gps_alt) self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Alt: {d:.1} m", .{m.gps_alt_m}) catch "", muted);
+                    self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, "Status: PRESENT (privacy-sensitive)", warn);
+                    if (m.has_gps_lat) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Lat: {d:.6}", .{m.gps_lat}) catch "", muted);
+                    if (m.has_gps_lon) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Lon: {d:.6}", .{m.gps_lon}) catch "", muted);
+                    if (m.has_gps_alt) self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Alt: {d:.1} m", .{m.gps_alt_m}) catch "", muted);
                 } else {
-                    self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, "Status: none", muted);
+                    self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, "Status: none", muted);
                 }
 
                 cy += line_h * 0.4;
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, "[Extra Blocks]", white);
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "EXIF:{d}B  XMP:{d}B  IPTC:{d}B  ICC:{d}B", .{ m.exif_bytes, m.xmp_bytes, m.iptc_bytes, m.icc_bytes }) catch "", muted);
-                self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "Text:{d}B  COM:{d}B", .{ m.text_bytes, m.com_bytes }) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, "[Extra Blocks]", white);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "EXIF:{d}B  XMP:{d}B  IPTC:{d}B  ICC:{d}B", .{ m.exif_bytes, m.xmp_bytes, m.iptc_bytes, m.icc_bytes }) catch "", muted);
+                self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "Text:{d}B  COM:{d}B", .{ m.text_bytes, m.com_bytes }) catch "", muted);
                 for (m.raw_tags[0..m.raw_tag_count]) |*rt| {
-                    self.pushSectionLine(dx + 16.0 * sf, &cy, line_h, fh, font_px, std.fmt.bufPrint(&lb, "0x{X:0>4} ({s}): {s}", .{ rt.tag_id, @tagName(rt.ifd), rt.preview.slice() }) catch "", muted);
+                    self.pushSectionLineClip(dr.x + 16.0 * sf, &cy, line_h, clip_top, fh, font_px, std.fmt.bufPrint(&lb, "0x{X:0>4} ({s}): {s}", .{ rt.tag_id, @tagName(rt.ifd), rt.preview.slice() }) catch "", muted);
                 }
             }
         }
 
         if (ov.overlay_mode == .strip_prompt) {
+            const pr = layout.prompt_rect;
             var pb: [256]u8 = undefined;
             const msg = std.fmt.bufPrint(&pb, "Strip metadata from {s}?", .{ov.filename}) catch "Strip metadata?";
-            const hint = "[Enter: confirm  |  K: keep ICC  |  Esc: cancel]";
-            const bw = @min(fw - 48.0 * sf, 520.0 * sf);
-            const bh = 86.0 * sf;
-            const bx = (fw - bw) * 0.5;
-            const by = (fh - bh) * 0.5;
-            self.pushRect(bx - 2, by - 2, bw + 4, bh + 4, warn);
-            self.pushRect(bx, by, bw, bh, panel_bg);
-            self.pushText(bx + 20.0 * sf, by + 20.0 * sf, msg, font_px, white);
-            self.pushText(bx + 20.0 * sf, by + 48.0 * sf, hint, font_px * 0.9, muted);
+            self.pushRoundedRect(pr.x - 2, pr.y - 2, pr.w + 4, pr.h + 4, 12.0 * sf, warn);
+            self.pushRoundedRect(pr.x, pr.y, pr.w, pr.h, 10.0 * sf, panel_bg);
+            self.pushText(pr.x + 18.0 * sf, pr.y + 18.0 * sf, msg, font_px, white);
+            self.pushText(pr.x + 18.0 * sf, pr.y + 40.0 * sf, "Lossless container strip (atomic rename)", font_px * 0.82, muted);
+            for (layout.prompt_buttons) |btn| {
+                const hovered = ov.hovered_btn == btn.id;
+                const pressed = ov.pressed_btn == btn.id;
+                self.pushButton(btn, font_px, sf, hovered, pressed, btn.id == .prompt_strip);
+            }
         }
     }
 
-    fn pushSectionLine(self: *GlRenderer, x: f32, cy: *f32, line_h: f32, fh: f32, font_px: f32, text: []const u8, col: [4]f32) void {
-        if (cy.* + line_h >= 0 and cy.* <= fh) {
+    fn pushSectionLineClip(self: *GlRenderer, x: f32, cy: *f32, line_h: f32, clip_top: f32, fh: f32, font_px: f32, text: []const u8, col: [4]f32) void {
+        if (cy.* >= clip_top and cy.* + line_h <= fh) {
             self.pushText(x, cy.*, text, font_px, col);
         }
         cy.* += line_h;

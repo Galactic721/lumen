@@ -232,7 +232,10 @@ static void on_ptr_enter(void *data, struct wl_pointer *p, uint32_t s, struct wl
 }
 static void on_ptr_leave(void *data, struct wl_pointer *p, uint32_t s, struct wl_surface *sf) {
     (void)p; (void)s; (void)sf;
-    ((LumenWl *)data)->left_down = 0;
+    LumenWl *wl = (LumenWl *)data;
+    wl->left_down = 0;
+    if (wl->cbs.on_pointer_pos) wl->cbs.on_pointer_pos(wl->cbs.ctx, -1.0f, -1.0f);
+    if (wl->cbs.on_pointer_button) wl->cbs.on_pointer_button(wl->cbs.ctx, 272, 0, -1.0f, -1.0f);
 }
 static void on_ptr_motion(void *data, struct wl_pointer *p, uint32_t t, wl_fixed_t sx, wl_fixed_t sy) {
     (void)p; (void)t;
@@ -250,7 +253,9 @@ static void on_ptr_button(void *data, struct wl_pointer *p, uint32_t s, uint32_t
     (void)p; (void)t;
     LumenWl *wl = (LumenWl *)data;
     wl->last_serial = s;
-    if (btn == 272) wl->left_down = (st == WL_POINTER_BUTTON_STATE_PRESSED);
+    int pressed = (st == WL_POINTER_BUTTON_STATE_PRESSED) ? 1 : 0;
+    if (btn == 272) wl->left_down = pressed;
+    if (wl->cbs.on_pointer_button) wl->cbs.on_pointer_button(wl->cbs.ctx, btn, pressed, wl->cursor_x, wl->cursor_y);
 }
 static void on_ptr_axis(void *data, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t val) {
     (void)p; (void)t;

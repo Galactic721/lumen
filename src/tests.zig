@@ -650,3 +650,94 @@ test "mock/real decoder smoke test" {
         try testing.expect(sf.num < sf.den);
     }
 }
+
+test "UI layout has zero overlaps across narrow and wide viewports down to 480 px" {
+    const widths = [_]f32{ 480.0, 640.0, 800.0, 1280.0, 1920.0 };
+    const scales = [_]f32{ 1.0, 1.5 };
+    for (scales) |sf| {
+        for (widths) |fw| {
+            const fh: f32 = 800.0 * sf;
+            const layout = gl.computeUiLayout(fw * sf, fh, sf, true, true, .dark);
+
+            // Toolbar fits inside viewport
+            try testing.expect(layout.toolbar_rect.x >= 0);
+            try testing.expect(layout.toolbar_rect.x + layout.toolbar_rect.w <= fw * sf + 0.01);
+            try testing.expect(layout.toolbar_rect.y + layout.toolbar_rect.h <= fh + 0.01);
+
+            // All 11 toolbar buttons inside toolbar_rect, non-overlapping, and disjoint from info_rect
+            for (layout.toolbar_buttons, 0..) |a, i| {
+                try testing.expect(a.rect.w > 0 and a.rect.h > 0);
+                try testing.expect(a.rect.x >= layout.toolbar_rect.x - 0.01);
+                try testing.expect(a.rect.x + a.rect.w <= layout.toolbar_rect.x + layout.toolbar_rect.w + 0.01);
+                try testing.expect(!a.rect.overlaps(layout.info_rect));
+                for (layout.toolbar_buttons[i + 1 ..]) |b| {
+                    try testing.expect(!a.rect.overlaps(b.rect));
+                }
+            }
+
+            // Drawer header buttons inside drawer_header_rect and non-overlapping
+            for (layout.drawer_buttons, 0..) |a, i| {
+                try testing.expect(a.rect.x >= layout.drawer_header_rect.x - 0.01);
+                try testing.expect(a.rect.x + a.rect.w <= layout.drawer_header_rect.x + layout.drawer_header_rect.w + 0.01);
+                for (layout.drawer_buttons[i + 1 ..]) |b| {
+                    try testing.expect(!a.rect.overlaps(b.rect));
+                }
+            }
+
+            // Strip prompt buttons inside prompt_rect and non-overlapping
+            for (layout.prompt_buttons, 0..) |a, i| {
+                try testing.expect(a.rect.x >= layout.prompt_rect.x - 0.01);
+                try testing.expect(a.rect.x + a.rect.w <= layout.prompt_rect.x + layout.prompt_rect.w + 0.01);
+                for (layout.prompt_buttons[i + 1 ..]) |b| {
+                    try testing.expect(!a.rect.overlaps(b.rect));
+                }
+            }
+        }
+    }
+}
+
+test "UI pointer hit-testing matches every toolbar, drawer header, and strip prompt button" {
+    const layout = gl.computeUiLayout(1280.0, 800.0, 1.0, false, false, .checker);
+
+    // Every toolbar button hits accurately when toolbar is visible
+    for (layout.toolbar_buttons) |b| {
+        const cx = b.rect.x + b.rect.w * 0.5;
+        const cy = b.rect.y + b.rect.h * 0.5;
+        try testing.expectEqual(b.id, layout.hitTest(cx, cy, .none, true).?);
+        try testing.expect(layout.isOverInteractiveUi(cx, cy, .none, true));
+        // Hidden toolbar does not capture hits
+        try testing.expectEqual(@as(?gl.ButtonId, null), layout.hitTest(cx, cy, .none, false));
+        // Active strip prompt blocks hits to underlying toolbar
+        try testing.expectEqual(@as(?gl.ButtonId, null), layout.hitTest(cx, cy, .strip_prompt, true));
+    }
+
+    // Drawer header Copy & Close buttons
+    for (layout.drawer_buttons) |b| {
+        const cx = b.rect.x + b.rect.w * 0.5;
+        const cy = b.rect.y + b.rect.h * 0.5;
+        try testing.expectEqual(b.id, layout.hitTest(cx, cy, .inspector, true).?);
+        try testing.expect(layout.isOverInteractiveUi(cx, cy, .inspector, true));
+    }
+
+    // Strip prompt Strip, Keep ICC, Cancel buttons
+    for (layout.prompt_buttons) |b| {
+        const cx = b.rect.x + b.rect.w * 0.5;
+        const cy = b.rect.y + b.rect.h * 0.5;
+        try testing.expectEqual(b.id, layout.hitTest(cx, cy, .strip_prompt, true).?);
+        try testing.expect(layout.isOverInteractiveUi(cx, cy, .strip_prompt, true));
+    }
+
+    // Labels update properly for fit_mode=false / keep_icc=false
+    try testing.expectEqualStrings("Fit", layout.findButton(.zoom_toggle).?.label);
+    try testing.expectEqualStrings("Keep ICC: OFF", layout.findButton(.prompt_keep_icc).?.label);
+
+    // Center of canvas (outside all UI) never hits any button or interactive rect
+    try testing.expectEqual(@as(?gl.ButtonId, null), layout.hitTest(400.0, 200.0, .none, true));
+    try testing.expect(!layout.isOverInteractiveUi(400.0, 200.0, .none, true));
+    try testing.expectEqual(@as(?gl.ButtonId, null), layout.hitTest(-1.0, -1.0, .none, true));
+
+    // Confirm zero allocations leaked under testing.allocator when formatting tooltips
+    const dup = try testing.allocator.dupe(u8, layout.findButton(.backdrop).?.tooltip);
+    defer testing.allocator.free(dup);
+    try testing.expectEqualStrings("Backdrop: checker", dup);
+}

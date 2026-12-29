@@ -26,6 +26,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.1.4" date="2026-12-29">
+      <description>
+        <p>Add clickable floating bottom toolbar with hover/press states and tooltips, clickable metadata drawer header (Copy/Close), and clickable strip confirmation prompt buttons (Strip/Keep ICC/Cancel).</p>
+      </description>
+    </release>
     <release version="0.1.3" date="2026-12-29">
       <description>
         <p>Fix SIGILL crash on non-AVX-512 CPUs in Flatpak builds by compiling Zig binaries with -Dcpu=baseline while keeping runtime-dispatched libjpeg-turbo SSE2/AVX2 SIMD.</p>

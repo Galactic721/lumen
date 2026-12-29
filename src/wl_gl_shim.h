@@ -20,6 +20,7 @@ typedef struct LumenWlCallbacks {
     void (*on_drag_pan)(void *ctx, float dx, float dy);
     void (*on_pinch_zoom)(void *ctx, float scale_delta, float cursor_x, float cursor_y);
     void (*on_pointer_pos)(void *ctx, float cursor_x, float cursor_y);
+    void (*on_pointer_button)(void *ctx, uint32_t button, int pressed, float cursor_x, float cursor_y);
     void (*on_repeat_info)(void *ctx, int32_t rate_hz, int32_t delay_ms);
 } LumenWlCallbacks;
 

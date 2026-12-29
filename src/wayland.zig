@@ -11,6 +11,7 @@ const WlCallbacks = extern struct {
     on_drag_pan: ?*const fn (?*anyopaque, f32, f32) callconv(.c) void,
     on_pinch_zoom: ?*const fn (?*anyopaque, f32, f32, f32) callconv(.c) void,
     on_pointer_pos: ?*const fn (?*anyopaque, f32, f32) callconv(.c) void,
+    on_pointer_button: ?*const fn (?*anyopaque, u32, c_int, f32, f32) callconv(.c) void,
     on_repeat_info: ?*const fn (?*anyopaque, i32, i32) callconv(.c) void,
 };
 
@@ -36,6 +37,8 @@ pub const Event = union(enum) {
     scroll: struct { dy: f32, cursor_x: f32, cursor_y: f32 },
     drag_pan: struct { dx: f32, dy: f32 },
     pinch_zoom: struct { scale_delta: f32, cursor_x: f32, cursor_y: f32 },
+    pointer_move: struct { cursor_x: f32, cursor_y: f32 },
+    pointer_button: struct { button: u32, pressed: bool, cursor_x: f32, cursor_y: f32 },
 };
 
 pub const WaylandClient = struct {
@@ -72,6 +75,7 @@ pub const WaylandClient = struct {
             .on_drag_pan = cbDragPan,
             .on_pinch_zoom = cbPinchZoom,
             .on_pointer_pos = cbPointerPos,
+            .on_pointer_button = cbPointerButton,
             .on_repeat_info = cbRepeatInfo,
         };
         self.handle = lumen_wl_create(width, height, title.ptr, cbs) orelse return error.WaylandInitFailed;
@@ -203,6 +207,17 @@ fn cbPointerPos(ctx: ?*anyopaque, cx: f32, cy: f32) callconv(.c) void {
     const self: *WaylandClient = @ptrCast(@alignCast(ctx.?));
     self.cursor_x = cx;
     self.cursor_y = cy;
+    self.events.append(self.allocator, .{ .pointer_move = .{ .cursor_x = cx, .cursor_y = cy } }) catch {};
+}
+
+fn cbPointerButton(ctx: ?*anyopaque, button: u32, pressed: c_int, cx: f32, cy: f32) callconv(.c) void {
+    const self: *WaylandClient = @ptrCast(@alignCast(ctx.?));
+    self.events.append(self.allocator, .{ .pointer_button = .{
+        .button = button,
+        .pressed = pressed != 0,
+        .cursor_x = cx,
+        .cursor_y = cy,
+    } }) catch {};
 }
 
 fn cbRepeatInfo(ctx: ?*anyopaque, rate: i32, delay: i32) callconv(.c) void {
