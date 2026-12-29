@@ -47,7 +47,7 @@ modules:
   - name: lumen
     buildsystem: simple
     build-commands:
-      - env HOME=/tmp ./zig/zig build -Doptimize=ReleaseFast -Dmock-decoders=false --prefix /app install
+      - env HOME=/tmp ./zig/zig build -Dcpu=baseline -Doptimize=ReleaseFast -Dmock-decoders=false --prefix /app install
       - install -Dm644 data/lumen.desktop /app/share/applications/io.github.Galactic721.lumen.desktop
       - install -Dm644 data/io.github.Galactic721.lumen.metainfo.xml /app/share/metainfo/io.github.Galactic721.lumen.metainfo.xml
       - install -Dm644 data/io.github.Galactic721.lumen.svg /app/share/icons/hicolor/scalable/apps/io.github.Galactic721.lumen.svg

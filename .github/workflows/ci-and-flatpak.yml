@@ -44,7 +44,7 @@ jobs:
         run: zig build test -Dmock-decoders=false --summary all
 
       - name: Build ReleaseFast binary
-        run: zig build -Doptimize=ReleaseFast -Dmock-decoders=false
+        run: zig build -Dcpu=baseline -Doptimize=ReleaseFast -Dmock-decoders=false
 
       - name: Smoke test CLI & lossless metadata stripping
         run: |
