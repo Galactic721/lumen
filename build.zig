@@ -102,7 +102,7 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "mock_decoders", mock_decoders);
     options.addOption(bool, "enable_avif", enable_avif);
     options.addOption(bool, "enable_jxl", enable_jxl);
-    options.addOption([]const u8, "version", "0.1.1");
+    options.addOption([]const u8, "version", "0.1.2");
 
     // Generate Wayland client protocol headers and C glue into .zig-cache via wayland-scanner.
     const wf = b.addWriteFiles();

@@ -91,6 +91,7 @@ jobs:
           files: lumen-x86_64.flatpak
 
       - name: Upload GitHub Pages Flatpak repository artifact
+        if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
         with:
           path: gh-pages

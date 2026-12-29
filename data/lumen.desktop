@@ -2,7 +2,7 @@
 Name=Lumen
 GenericName=Image Viewer
 Comment=Ultra-fast Wayland image viewer with lossless metadata stripping
-Exec=lumen %f
+Exec=lumen %F
 Icon=io.github.Galactic721.lumen
 Terminal=false
 Type=Application

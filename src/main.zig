@@ -358,8 +358,73 @@ fn readInitialMetadata(io: std.Io, path: []const u8, out: *metadata.MetadataRepo
     metadata.parseInto(out, hdr[0..n], .{ .path = path, .file_size = st.size });
 }
 
+fn pathExistsDir(io: std.Io, p: []const u8) bool {
+    const st = std.Io.Dir.cwd().statFile(io, p, .{}) catch return false;
+    return st.kind == .directory;
+}
+
+fn parseUserDirsPictures(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Environ.Map) ?[]u8 {
+    const home = env_map.get("HOME") orelse "";
+    const cfg_dir = if (env_map.get("XDG_CONFIG_HOME")) |xc|
+        (if (xc.len > 0) allocator.dupe(u8, xc) catch return null else if (home.len > 0) std.fs.path.join(allocator, &.{ home, ".config" }) catch return null else return null)
+    else if (home.len > 0)
+        std.fs.path.join(allocator, &.{ home, ".config" }) catch return null
+    else
+        return null;
+    defer allocator.free(cfg_dir);
+
+    const user_dirs_path = std.fs.path.join(allocator, &.{ cfg_dir, "user-dirs.dirs" }) catch return null;
+    defer allocator.free(user_dirs_path);
+
+    const file = std.Io.Dir.cwd().openFile(io, user_dirs_path, .{ .mode = .read_only }) catch return null;
+    defer file.close(io);
+    var buf: [8192]u8 = undefined;
+    const n = file.readPositionalAll(io, &buf, 0) catch return null;
+    const content = buf[0..n];
+
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (!std.mem.startsWith(u8, line, "XDG_PICTURES_DIR=")) continue;
+        var val = std.mem.trim(u8, line["XDG_PICTURES_DIR=".len..], " \t");
+        if (val.len >= 2 and val[0] == '"' and val[val.len - 1] == '"') {
+            val = val[1 .. val.len - 1];
+        }
+        if (std.mem.startsWith(u8, val, "$HOME/")) {
+            if (home.len == 0) continue;
+            return std.fs.path.join(allocator, &.{ home, val["$HOME/".len..] }) catch return null;
+        } else if (std.mem.eql(u8, val, "$HOME")) {
+            if (home.len == 0) continue;
+            return allocator.dupe(u8, home) catch return null;
+        } else if (val.len > 0) {
+            return allocator.dupe(u8, val) catch return null;
+        }
+    }
+    return null;
+}
+
+fn resolveDefaultTargetPath(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Environ.Map) ![]u8 {
+    if (env_map.get("XDG_PICTURES_DIR")) |p| {
+        if (p.len > 0 and pathExistsDir(io, p)) return allocator.dupe(u8, p);
+    }
+    if (parseUserDirsPictures(allocator, io, env_map)) |p| {
+        if (pathExistsDir(io, p)) return p;
+        allocator.free(p);
+    }
+    if (env_map.get("HOME")) |home| {
+        if (home.len > 0) {
+            const pics = try std.fs.path.join(allocator, &.{ home, "Pictures" });
+            if (pathExistsDir(io, pics)) return pics;
+            allocator.free(pics);
+        }
+    }
+    return allocator.dupe(u8, ".");
+}
+
 fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Environ.Map, cfg: CliConfig) !void {
-    const target_path = cfg.path orelse return error.MissingInputPath;
+    const owned_default_path: ?[]u8 = if (cfg.path == null) try resolveDefaultTargetPath(allocator, io, env_map) else null;
+    defer if (owned_default_path) |p| allocator.free(p);
+    const target_path = cfg.path orelse owned_default_path.?;
 
     const state_path = try state.resolveStatePath(allocator, env_map);
     defer allocator.free(state_path);
@@ -367,17 +432,29 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
     if (cfg.sort_override) |s| app_state.sort_mode = s;
     if (cfg.backdrop_override) |b| app_state.backdrop = b;
 
-    var scan = try dir_scan.scanSiblings(allocator, io, target_path, app_state.sort_mode);
-    defer scan.list.deinit();
-    if (scan.list.len() == 0) return error.NoImagesFound;
+    var scan_list = dir_scan.DirList.init(allocator);
+    var current_idx: usize = 0;
+    if (dir_scan.scanSiblings(allocator, io, target_path, app_state.sort_mode)) |scan| {
+        scan_list = scan.list;
+        current_idx = scan.initial_index;
+    } else |err| {
+        // When explicitly passed a missing path, still report error; for zero-arg launch, open empty-state window.
+        if (cfg.path != null) return err;
+    }
+    defer scan_list.deinit();
 
-    var current_idx: usize = scan.initial_index;
+    const has_images = scan_list.len() > 0;
     var active_meta: metadata.MetadataReport = .{};
     // Header-only (< 64 KB) read BEFORE mapping Wayland window for instant launch.
-    readInitialMetadata(io, scan.list.items.items[current_idx].path, &active_meta);
+    if (has_images) {
+        readInitialMetadata(io, scan_list.items.items[current_idx].path, &active_meta);
+    }
 
     var title_buf: [320]u8 = undefined;
-    const init_title = std.fmt.bufPrintSentinel(&title_buf, "lumen — {s}", .{scan.list.items.items[current_idx].name}, 0) catch "lumen";
+    const init_title: [:0]const u8 = if (has_images)
+        std.fmt.bufPrintSentinel(&title_buf, "lumen — {s}", .{scan_list.items.items[current_idx].name}, 0) catch "lumen"
+    else
+        "lumen";
 
     var wl = try wayland.WaylandClient.init(allocator, app_state.window_width, app_state.window_height, init_title);
     defer wl.deinit();
@@ -395,14 +472,17 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
     defer cache.deinit();
 
     var zoom = gl.ZoomState{
-        .scale = gl.computeFitScale(
-            active_meta.width,
-            active_meta.height,
-            @floatFromInt(wl.bufferWidth()),
-            @floatFromInt(wl.bufferHeight()),
-            active_meta.orientation,
-            0,
-        ),
+        .scale = if (has_images)
+            gl.computeFitScale(
+                active_meta.width,
+                active_meta.height,
+                @floatFromInt(wl.bufferWidth()),
+                @floatFromInt(wl.bufferHeight()),
+                active_meta.orientation,
+                0,
+            )
+        else
+            1.0,
         .pan_x = 0,
         .pan_y = 0,
     };
@@ -418,7 +498,9 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
     var running = true;
     var strip_keep_icc = app_state.keep_icc_on_strip;
 
-    scheduleWindow(&cache, &scan.list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
+    if (has_images) {
+        scheduleWindow(&cache, &scan_list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
+    }
 
     while (running) {
         const t_now = nowMs();
@@ -430,9 +512,9 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
             toast_len = t.msg.len;
             toast_until_ms = t_now + 2800;
             cache.invalidateIndex(t.dir_index);
-            if (t.dir_index == current_idx) {
-                readInitialMetadata(io, scan.list.items.items[current_idx].path, &active_meta);
-                scheduleWindow(&cache, &scan.list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
+            if (t.dir_index == current_idx and scan_list.len() > 0) {
+                readInitialMetadata(io, scan_list.items.items[current_idx].path, &active_meta);
+                scheduleWindow(&cache, &scan_list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
             }
             dirty = true;
         }
@@ -518,8 +600,9 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
                             },
                             keysym.Return => {
                                 overlay_mode = .none;
+                                if (scan_list.len() == 0) continue;
                                 if (allocator.create(StripTaskCtx)) |ctx| {
-                                    if (allocator.dupe(u8, scan.list.items.items[current_idx].path)) |pdup| {
+                                    if (allocator.dupe(u8, scan_list.items.items[current_idx].path)) |pdup| {
                                         ctx.* = .{
                                             .allocator = allocator,
                                             .io = io,
@@ -569,40 +652,44 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
                             }
                         },
                         keysym.Right, keysym.space, keysym.j => {
-                            current_idx = (current_idx + 1) % scan.list.len();
+                            if (scan_list.len() == 0) continue;
+                            current_idx = (current_idx + 1) % scan_list.len();
                             user_rot = 0;
                             fit_mode = true;
                             inspector_scroll = 0;
-                            readInitialMetadata(io, scan.list.items.items[current_idx].path, &active_meta);
-                            const tstr = std.fmt.bufPrintSentinel(&title_buf, "lumen — {s}", .{scan.list.items.items[current_idx].name}, 0) catch "lumen";
+                            readInitialMetadata(io, scan_list.items.items[current_idx].path, &active_meta);
+                            const tstr = std.fmt.bufPrintSentinel(&title_buf, "lumen — {s}", .{scan_list.items.items[current_idx].name}, 0) catch "lumen";
                             wl.setTitle(tstr);
-                            scheduleWindow(&cache, &scan.list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
+                            scheduleWindow(&cache, &scan_list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
                         },
                         keysym.Left, keysym.BackSpace, keysym.k => {
-                            current_idx = (current_idx + scan.list.len() - 1) % scan.list.len();
+                            if (scan_list.len() == 0) continue;
+                            current_idx = (current_idx + scan_list.len() - 1) % scan_list.len();
                             user_rot = 0;
                             fit_mode = true;
                             inspector_scroll = 0;
-                            readInitialMetadata(io, scan.list.items.items[current_idx].path, &active_meta);
-                            const tstr = std.fmt.bufPrintSentinel(&title_buf, "lumen — {s}", .{scan.list.items.items[current_idx].name}, 0) catch "lumen";
+                            readInitialMetadata(io, scan_list.items.items[current_idx].path, &active_meta);
+                            const tstr = std.fmt.bufPrintSentinel(&title_buf, "lumen — {s}", .{scan_list.items.items[current_idx].name}, 0) catch "lumen";
                             wl.setTitle(tstr);
-                            scheduleWindow(&cache, &scan.list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
+                            scheduleWindow(&cache, &scan_list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
                         },
                         keysym.Home => {
+                            if (scan_list.len() == 0) continue;
                             current_idx = 0;
                             user_rot = 0;
                             fit_mode = true;
                             inspector_scroll = 0;
-                            readInitialMetadata(io, scan.list.items.items[current_idx].path, &active_meta);
-                            scheduleWindow(&cache, &scan.list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
+                            readInitialMetadata(io, scan_list.items.items[current_idx].path, &active_meta);
+                            scheduleWindow(&cache, &scan_list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
                         },
                         keysym.End => {
-                            current_idx = scan.list.len() - 1;
+                            if (scan_list.len() == 0) continue;
+                            current_idx = scan_list.len() - 1;
                             user_rot = 0;
                             fit_mode = true;
                             inspector_scroll = 0;
-                            readInitialMetadata(io, scan.list.items.items[current_idx].path, &active_meta);
-                            scheduleWindow(&cache, &scan.list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
+                            readInitialMetadata(io, scan_list.items.items[current_idx].path, &active_meta);
+                            scheduleWindow(&cache, &scan_list, current_idx, @intCast(wl.bufferWidth()), @intCast(wl.bufferHeight()));
                         },
                         keysym.@"1" => {
                             fit_mode = false;
@@ -634,6 +721,7 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
                             overlay_mode = if (overlay_mode == .inspector) .none else .inspector;
                         },
                         keysym.S => {
+                            if (scan_list.len() == 0) continue;
                             strip_keep_icc = app_state.keep_icc_on_strip;
                             overlay_mode = .strip_prompt;
                         },
@@ -645,7 +733,8 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
                             inspector_scroll = @max(0.0, inspector_scroll - 160.0);
                         },
                         keysym.y => {
-                            wl.copyClipboard(scan.list.items.items[current_idx].path);
+                            if (scan_list.len() == 0) continue;
+                            wl.copyClipboard(scan_list.items.items[current_idx].path);
                             const m = "Copied file path to clipboard";
                             @memcpy(toast_buf[0..m.len], m);
                             toast_len = m.len;
@@ -658,8 +747,13 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
         }
         wl.events.clearRetainingCapacity();
 
-        const osd_visible = (t_now - last_activity_ms) < 1800;
-        const active_toast = if (t_now < toast_until_ms) toast_buf[0..toast_len] else "";
+        const osd_visible = !has_images or (t_now - last_activity_ms) < 1800;
+        const active_toast = if (t_now < toast_until_ms)
+            toast_buf[0..toast_len]
+        else if (scan_list.len() == 0)
+            "No supported images found"
+        else
+            "";
 
         if (dirty or (app_state.osd_enabled and osd_visible)) {
             renderer.render(
@@ -674,15 +768,15 @@ fn runViewer(allocator: std.mem.Allocator, io: std.Io, env_map: *std.process.Env
                     .osd_visible = osd_visible,
                     .overlay_mode = overlay_mode,
                     .toast_text = active_toast,
-                    .filename = scan.list.items.items[current_idx].name,
+                    .filename = if (scan_list.len() > 0) scan_list.items.items[current_idx].name else "",
                     .index = current_idx,
-                    .total = scan.list.len(),
+                    .total = scan_list.len(),
                     .width = if (renderer.img_w > 0) renderer.img_w else active_meta.width,
                     .height = if (renderer.img_h > 0) renderer.img_h else active_meta.height,
                     .zoom = @floatCast(zoom.scale),
-                    .is_preview = if (cache.getSlot(current_idx)) |s| s.is_preview else false,
+                    .is_preview = if (scan_list.len() > 0) (if (cache.getSlot(current_idx)) |s| s.is_preview else false) else false,
                     .inspector_scroll_px = inspector_scroll,
-                    .meta = &active_meta,
+                    .meta = if (scan_list.len() > 0) &active_meta else null,
                 },
             );
             dirty = false;

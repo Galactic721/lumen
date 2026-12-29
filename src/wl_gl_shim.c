@@ -116,12 +116,35 @@ static void on_toplevel_close(void *data, struct xdg_toplevel *tl) {
     LumenWl *wl = (LumenWl *)data;
     if (wl->cbs.on_close) wl->cbs.on_close(wl->cbs.ctx);
 }
+#ifdef XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION
+static void on_toplevel_configure_bounds(void *data, struct xdg_toplevel *tl, int32_t w, int32_t h) {
+    (void)data; (void)tl; (void)w; (void)h;
+}
+#endif
+#ifdef XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION
+static void on_toplevel_wm_capabilities(void *data, struct xdg_toplevel *tl, struct wl_array *caps) {
+    (void)data; (void)tl; (void)caps;
+}
+#endif
 static const struct xdg_toplevel_listener toplevel_listener = {
     .configure = on_toplevel_configure,
     .close = on_toplevel_close,
-    .configure_bounds = NULL,
-    .wm_capabilities = NULL,
+#ifdef XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION
+    .configure_bounds = on_toplevel_configure_bounds,
+#endif
+#ifdef XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION
+    .wm_capabilities = on_toplevel_wm_capabilities,
+#endif
 };
+
+#ifdef LUMEN_HAS_XDG_DECORATION
+static void on_toplevel_decor_configure(void *data, struct zxdg_toplevel_decoration_v1 *td, uint32_t mode) {
+    (void)data; (void)td; (void)mode;
+}
+static const struct zxdg_toplevel_decoration_v1_listener toplevel_decor_listener = {
+    .configure = on_toplevel_decor_configure,
+};
+#endif
 
 #ifdef LUMEN_HAS_FRACTIONAL_SCALE
 static void on_preferred_scale(void *data, struct wp_fractional_scale_v1 *fs, uint32_t scale_120) {
@@ -240,6 +263,15 @@ static void on_ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
 static void on_ptr_axis_src(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; (void)s; }
 static void on_ptr_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) { (void)d; (void)p; (void)t; (void)a; }
 static void on_ptr_axis_disc(void *d, struct wl_pointer *p, uint32_t a, int32_t disc) { (void)d; (void)p; (void)a; (void)disc; }
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+static void on_ptr_axis_value120(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
+#endif
+#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
+static void on_ptr_axis_rel_dir(void *d, struct wl_pointer *p, uint32_t a, uint32_t dir) { (void)d; (void)p; (void)a; (void)dir; }
+#endif
+#ifdef WL_POINTER_WARP_SINCE_VERSION
+static void on_ptr_warp(void *d, struct wl_pointer *p, wl_fixed_t x, wl_fixed_t y) { (void)d; (void)p; (void)x; (void)y; }
+#endif
 static const struct wl_pointer_listener ptr_listener = {
     .enter = on_ptr_enter,
     .leave = on_ptr_leave,
@@ -250,8 +282,15 @@ static const struct wl_pointer_listener ptr_listener = {
     .axis_source = on_ptr_axis_src,
     .axis_stop = on_ptr_axis_stop,
     .axis_discrete = on_ptr_axis_disc,
-    .axis_value120 = NULL,
-    .axis_relative_direction = NULL,
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+    .axis_value120 = on_ptr_axis_value120,
+#endif
+#ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
+    .axis_relative_direction = on_ptr_axis_rel_dir,
+#endif
+#ifdef WL_POINTER_WARP_SINCE_VERSION
+    .warp = on_ptr_warp,
+#endif
 };
 
 #ifdef LUMEN_HAS_POINTER_GESTURES
@@ -355,13 +394,40 @@ static void on_ds_cancelled(void *data, struct wl_data_source *src) {
         wl->data_src = NULL;
     }
 }
+static void on_ds_dnd_drop(void *d, struct wl_data_source *s) { (void)d; (void)s; }
+static void on_ds_dnd_finished(void *d, struct wl_data_source *s) { (void)d; (void)s; }
+static void on_ds_action(void *d, struct wl_data_source *s, uint32_t a) { (void)d; (void)s; (void)a; }
 static const struct wl_data_source_listener ds_listener = {
     .target = on_ds_target,
     .send = on_ds_send,
     .cancelled = on_ds_cancelled,
-    .dnd_drop_performed = NULL,
-    .dnd_finished = NULL,
-    .action = NULL,
+    .dnd_drop_performed = on_ds_dnd_drop,
+    .dnd_finished = on_ds_dnd_finished,
+    .action = on_ds_action,
+};
+
+static void on_dd_offer(void *d, struct wl_data_device *dd, struct wl_data_offer *id) {
+    (void)d; (void)dd;
+    if (id) wl_data_offer_destroy(id);
+}
+static void on_dd_enter(void *d, struct wl_data_device *dd, uint32_t s, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id) {
+    (void)d; (void)dd; (void)s; (void)sf; (void)x; (void)y; (void)id;
+}
+static void on_dd_leave(void *d, struct wl_data_device *dd) { (void)d; (void)dd; }
+static void on_dd_motion(void *d, struct wl_data_device *dd, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+    (void)d; (void)dd; (void)t; (void)x; (void)y;
+}
+static void on_dd_drop(void *d, struct wl_data_device *dd) { (void)d; (void)dd; }
+static void on_dd_selection(void *d, struct wl_data_device *dd, struct wl_data_offer *id) {
+    (void)d; (void)dd; (void)id;
+}
+static const struct wl_data_device_listener dd_listener = {
+    .data_offer = on_dd_offer,
+    .enter = on_dd_enter,
+    .leave = on_dd_leave,
+    .motion = on_dd_motion,
+    .drop = on_dd_drop,
+    .selection = on_dd_selection,
 };
 
 LumenWl *lumen_wl_create(uint32_t width, uint32_t height, const char *title, LumenWlCallbacks cbs) {
@@ -393,6 +459,20 @@ LumenWl *lumen_wl_create(uint32_t width, uint32_t height, const char *title, Lum
     wl->surface = wl_compositor_create_surface(wl->compositor);
     wl->xdg_surface = xdg_wm_base_get_xdg_surface(wl->wm_base, wl->surface);
     xdg_surface_add_listener(wl->xdg_surface, &xdg_surface_listener, wl);
+    /* Safety invariant: verify no callback pointer in xdg_toplevel_listener is NULL. */
+    if (!toplevel_listener.configure || !toplevel_listener.close
+#ifdef XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION
+        || !toplevel_listener.configure_bounds
+#endif
+#ifdef XDG_TOPLEVEL_WM_CAPABILITIES_SINCE_VERSION
+        || !toplevel_listener.wm_capabilities
+#endif
+    ) {
+        fprintf(stderr, "lumen: fatal: NULL callback in xdg_toplevel_listener\n");
+        lumen_wl_destroy(wl);
+        return NULL;
+    }
+
     wl->xdg_toplevel = xdg_surface_get_toplevel(wl->xdg_surface);
     xdg_toplevel_add_listener(wl->xdg_toplevel, &toplevel_listener, wl);
     xdg_toplevel_set_app_id(wl->xdg_toplevel, "io.github.Galactic721.lumen");
@@ -402,6 +482,7 @@ LumenWl *lumen_wl_create(uint32_t width, uint32_t height, const char *title, Lum
     if (wl->decor_mgr) {
         wl->toplevel_decor = zxdg_decoration_manager_v1_get_toplevel_decoration(wl->decor_mgr, wl->xdg_toplevel);
         if (wl->toplevel_decor) {
+            zxdg_toplevel_decoration_v1_add_listener(wl->toplevel_decor, &toplevel_decor_listener, wl);
             zxdg_toplevel_decoration_v1_set_mode(wl->toplevel_decor, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
         }
     }
@@ -417,6 +498,7 @@ LumenWl *lumen_wl_create(uint32_t width, uint32_t height, const char *title, Lum
 #endif
     if (wl->seat && wl->data_dev_mgr) {
         wl->data_dev = wl_data_device_manager_get_data_device(wl->data_dev_mgr, wl->seat);
+        if (wl->data_dev) wl_data_device_add_listener(wl->data_dev, &dd_listener, wl);
     }
 
     wl_surface_commit(wl->surface);
