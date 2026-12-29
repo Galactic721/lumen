@@ -29,7 +29,7 @@ jobs:
             pkg-config wayland-protocols libwayland-dev libwayland-bin \
             libegl-dev libgles-dev libxkbcommon-dev \
             libturbojpeg0-dev libpng-dev libwebp-dev zlib1g-dev \
-            python3-pil weston
+            nasm python3-pil weston
 
       - name: Install Zig
         run: |

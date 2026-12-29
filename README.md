@@ -49,6 +49,16 @@ lumen --version
 lumen --help
 ```
 
+## Benchmarks (`4000×3000`, 12 MP, `ReleaseFast`)
+
+Stripped `x86_64` binary size (`zig-out/bin/lumen`, static `libturbojpeg` + `libpng16` + `libwebpdecoder` + `libwebpdemux` bundled): **`1,476,960` bytes (1.41 MiB)** (down from `6,641,432` bytes unstripped).
+
+| Format | Header Probe (median / p95) | Full Decode (median / p95) | Notes |
+|---|---|---|---|
+| **JPEG** | `0.016 ms` / `0.037 ms` | `82.671 ms` / `104.620 ms` | **1.92× faster** median vs. `159.097 ms` scalar baseline (SSE/SSE2/AVX2 SIMD via `nasm`) |
+| **PNG** | `0.016 ms` / `0.034 ms` | `67.094 ms` / `81.187 ms` | Decode-only `libpng16` |
+| **WebP** | `0.015 ms` / `0.031 ms` | `90.727 ms` / `110.803 ms` | Decode-only `libwebpdecoder` |
+
 ## Installing via Flatpak
 
 Once GitHub Actions publishes the repository & release:

@@ -102,7 +102,7 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "mock_decoders", mock_decoders);
     options.addOption(bool, "enable_avif", enable_avif);
     options.addOption(bool, "enable_jxl", enable_jxl);
-    options.addOption([]const u8, "version", "0.1.0");
+    options.addOption([]const u8, "version", "0.1.1");
 
     // Generate Wayland client protocol headers and C glue into .zig-cache via wayland-scanner.
     const wf = b.addWriteFiles();
@@ -143,11 +143,13 @@ pub fn build(b: *std.Build) void {
     if (findExistingFile(io, optional_protocols[2].candidates) != null) shim_flags.append(b.allocator, "-DLUMEN_HAS_XDG_DECORATION=1") catch @panic("oom");
     if (findExistingFile(io, optional_protocols[3].candidates) != null) shim_flags.append(b.allocator, "-DLUMEN_HAS_POINTER_GESTURES=1") catch @panic("oom");
 
+    const is_release = optimize == .fast or optimize == .small;
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        .strip = is_release,
     });
     exe_mod.addOptions("build_options", options);
     exe_mod.addIncludePath(b.path("src"));
@@ -200,6 +202,10 @@ pub fn build(b: *std.Build) void {
     const unit_tests = b.addTest(.{
         .root_module = test_mod,
     });
+    if (!mock_decoders) {
+        unit_tests.use_llvm = true;
+        unit_tests.use_lld = true;
+    }
     const run_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run automated test suite");
     test_step.dependOn(&run_tests.step);

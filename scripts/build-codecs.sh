@@ -66,7 +66,7 @@ fetch_extract() {
     fi
 }
 
-# 1. libjpeg-turbo (static, TurboJPEG API only)
+# 1. libjpeg-turbo (static, TurboJPEG API only, SIMD required)
 build_turbojpeg() {
     local src="${BUILD_DIR}/libjpeg-turbo-${JPEG_TURBO_VER}"
     local bld="${BUILD_DIR}/libjpeg-turbo-bld"
@@ -74,7 +74,8 @@ build_turbojpeg() {
         "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${JPEG_TURBO_VER}/libjpeg-turbo-${JPEG_TURBO_VER}.tar.gz" \
         "libjpeg-turbo-${JPEG_TURBO_VER}.tar.gz" \
         "${src}"
-    echo "==> Building static libjpeg-turbo (TurboJPEG API)"
+    echo "==> Building static libjpeg-turbo (TurboJPEG API, WITH_SIMD=ON)"
+    rm -rf "${bld}"
     cmake -S "${src}" -B "${bld}" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
@@ -83,11 +84,26 @@ build_turbojpeg() {
         -DENABLE_SHARED=OFF \
         -DENABLE_STATIC=ON \
         -DWITH_TURBOJPEG=ON \
+        -DWITH_SIMD=ON \
         -DWITH_JAVA=OFF \
-        -DWITH_TOOLS=OFF \
-        -DWITH_TESTS=OFF \
-        -DWITH_DOCS=OFF \
         -DCMAKE_C_FLAGS="-Os -ffunction-sections -fdata-sections"
+
+    # Fail loudly if CMake silently disabled SIMD (e.g. missing nasm/yasm).
+    if ! grep -q "^WITH_SIMD:BOOL=ON$" "${bld}/CMakeCache.txt"; then
+        echo "ERROR: libjpeg-turbo CMakeCache.txt reports WITH_SIMD is not ON!" >&2
+        exit 1
+    fi
+    if grep -qE "^CMAKE_ASM_NASM_COMPILER:FILEPATH=.*NOTFOUND$|^CMAKE_ASM_NASM_COMPILER:FILEPATH=$" "${bld}/CMakeCache.txt"; then
+        if [[ "$(uname -m)" == "x86_64" || "$(uname -m)" == "i686" ]]; then
+            echo "ERROR: nasm/yasm not found; libjpeg-turbo SIMD assembly cannot be enabled!" >&2
+            exit 1
+        fi
+    fi
+    if grep -q "^SIMD_ENABLED" "${bld}/CMakeCache.txt" && ! grep -q "^SIMD_ENABLED.*ON$" "${bld}/CMakeCache.txt"; then
+        echo "ERROR: libjpeg-turbo SIMD_ENABLED is not ON!" >&2
+        exit 1
+    fi
+
     cmake --build "${bld}" -j "${JOBS}" --target turbojpeg-static
     install -Dm644 "${bld}/libturbojpeg.a" "${PREFIX}/lib/libturbojpeg.a"
     install -Dm644 "${src}/src/turbojpeg.h" "${PREFIX}/include/turbojpeg.h"

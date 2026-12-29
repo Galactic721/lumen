@@ -17,6 +17,15 @@ modules:
   # Note: org.freedesktop.Platform 26.08 already ships wayland-client, wayland-egl,
   # EGL, GLESv3, xkbcommon, libpng, libwebp, and zlib. We build libjpeg-turbo with
   # TurboJPEG API enabled and download the pinned Zig compiler tarball during build.
+  - name: nasm
+    buildsystem: autotools
+    sources:
+      - type: archive
+        url: https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz
+        sha256: 1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148
+    cleanup:
+      - "*"
+
   - name: libjpeg-turbo
     buildsystem: cmake-ninja
     config-opts:
@@ -25,10 +34,8 @@ modules:
       - -DENABLE_SHARED=OFF
       - -DENABLE_STATIC=ON
       - -DWITH_TURBOJPEG=ON
+      - -DWITH_SIMD=ON
       - -DWITH_JAVA=OFF
-      - -DWITH_TOOLS=OFF
-      - -DWITH_TESTS=OFF
-      - -DWITH_DOCS=OFF
     sources:
       - type: archive
         url: https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.0/libjpeg-turbo-3.1.0.tar.gz
