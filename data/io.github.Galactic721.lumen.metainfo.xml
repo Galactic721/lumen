@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.Galactic721.lumen</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Lumen</name>
+  <summary>Ultra-fast Wayland image viewer with lossless metadata inspection and stripping</summary>
+  <description>
+    <p>
+      Lumen is a minimal, ultra-fast Linux image viewer written in Zig targeting native Wayland,
+      EGL, and OpenGL ES 3.0 with zero toolkit bloat (no GTK, Qt, SDL, or GLFW).
+    </p>
+    <ul>
+      <li>Instant launch with header-first window mapping and progressive TurboJPEG DCT scaling</li>
+      <li>Zero-copy GPU EXIF orientation and shader-space rotation with cursor-anchored zoom</li>
+      <li>2048x2048 tiled texture fallback for gigapixel-wide images</li>
+      <li>Scrollable metadata inspector covering File, EXIF, GPS, XMP, IPTC, ICC, and raw tags</li>
+      <li>Lossless container-level metadata stripping for JPEG, PNG, and WebP with atomic replacement</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.Galactic721.lumen.desktop</launchable>
+  <url type="homepage">https://github.com/Galactic721/lumen</url>
+  <url type="bugtracker">https://github.com/Galactic721/lumen/issues</url>
+  <developer id="io.github.Galactic721">
+    <name>Galactic721</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-29">
+      <description>
+        <p>Initial release with native Wayland/GLES 3.0 viewer, metadata inspector, lossless stripper, and Flatpak packaging.</p>
+      </description>
+    </release>
+  </releases>
+</component>

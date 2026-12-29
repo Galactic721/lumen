@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Lumen
+GenericName=Image Viewer
+Comment=Ultra-fast Wayland image viewer with lossless metadata stripping
+Exec=lumen %f
+Icon=io.github.Galactic721.lumen
+Terminal=false
+Type=Application
+Categories=Graphics;Viewer;Photography;
+MimeType=image/jpeg;image/png;image/webp;image/avif;image/jxl;
+StartupNotify=true
+Keywords=image;photo;viewer;jpeg;png;webp;avif;jxl;exif;metadata;wayland;

@@ -1,0 +1,107 @@
+name: CI & Flatpak
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  ZIG_VERSION: "0.17.1"
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config wayland-protocols libwayland-dev libwayland-bin \
+            libegl-dev libgles-dev libxkbcommon-dev \
+            libturbojpeg0-dev libpng-dev libwebp-dev zlib1g-dev \
+            python3-pil weston
+
+      - name: Install Zig
+        run: |
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          tar -xJf zig.tar.xz
+          echo "$PWD/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+
+      - name: Run unit tests (mock decoders)
+        run: zig build test -Dmock-decoders=true --summary all
+
+      - name: Run unit tests (real codecs)
+        run: zig build test -Dmock-decoders=false --summary all
+
+      - name: Build ReleaseFast binary
+        run: zig build -Doptimize=ReleaseFast -Dmock-decoders=false
+
+      - name: Smoke test CLI & lossless metadata stripping
+        run: |
+          ./zig-out/bin/lumen --version
+          ./zig-out/bin/lumen --help > /dev/null
+          python3 scripts/verify_roundtrip.py ./zig-out/bin/lumen
+
+  flatpak:
+    needs: build-and-test
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Flatpak repo & bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: lumen-x86_64.flatpak
+          manifest-path: flatpak/io.github.Galactic721.lumen.yml
+          cache-key: flatpak-builder-${{ github.sha }}
+
+      - name: Create .flatpakref for one-click install
+        run: |
+          mkdir -p gh-pages
+          cp -r repo/* gh-pages/ 2>/dev/null || true
+          cat > gh-pages/lumen.flatpakref <<EOF
+          [Flatpak Ref]
+          Title=Lumen Image Viewer
+          Name=io.github.Galactic721.lumen
+          Branch=master
+          Url=https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+          IsRuntime=false
+          RuntimeRepo=https://flathub.org/repo/flathub.flatpakrepo
+          EOF
+
+      - name: Upload .flatpak bundle to GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: lumen-x86_64.flatpak
+
+      - name: Upload GitHub Pages Flatpak repository artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: gh-pages
+
+  deploy-pages:
+    needs: flatpak
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

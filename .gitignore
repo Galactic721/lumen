@@ -1,0 +1,26 @@
+# Build outputs & Zig cache
+.zig-cache/
+zig-out/
+build/
+generated/
+
+# Flatpak build artifacts
+.flatpak-builder/
+repo/
+*.flatpak
+gh-pages/
+
+# Temporary test artifacts
+tmp/
+*.tmp
+*.lumen-tmp-*
+test-fixtures/
+core
+core.*
+
+# Editor / OS / Python junk
+__pycache__/
+*.pyc
+.DS_Store
+*.swp
+*~

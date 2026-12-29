@@ -1,0 +1,55 @@
+id: io.github.Galactic721.lumen
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: lumen
+
+finish-args:
+  # Display & GPU rendering (native Wayland + EGL + OpenGL ES 3.0)
+  - --share=ipc
+  - --socket=wayland
+  - --device=dri
+  # File access for viewing sibling images & optional explicit metadata stripping
+  - --filesystem=home:ro
+  - --filesystem=xdg-pictures:create
+
+modules:
+  # Note: org.freedesktop.Platform 26.08 already ships wayland-client, wayland-egl,
+  # EGL, GLESv3, xkbcommon, libpng, libwebp, and zlib. We build libjpeg-turbo with
+  # TurboJPEG API enabled and download the pinned Zig compiler tarball during build.
+  - name: libjpeg-turbo
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DENABLE_SHARED=OFF
+      - -DENABLE_STATIC=ON
+      - -DWITH_TURBOJPEG=ON
+      - -DWITH_JAVA=OFF
+      - -DWITH_TOOLS=OFF
+      - -DWITH_TESTS=OFF
+      - -DWITH_DOCS=OFF
+    sources:
+      - type: archive
+        url: https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.0/libjpeg-turbo-3.1.0.tar.gz
+        sha256: 9564c72b1dfd1d6fe6274c5f95a8d989b59854575d4bbee44ade7bc17aa9bc93
+    cleanup:
+      - /share/doc
+      - /share/man
+
+  - name: lumen
+    buildsystem: simple
+    build-commands:
+      - env HOME=/tmp ./zig/zig build -Doptimize=ReleaseFast -Dmock-decoders=false --prefix /app install
+      - install -Dm644 data/lumen.desktop /app/share/applications/io.github.Galactic721.lumen.desktop
+      - install -Dm644 data/io.github.Galactic721.lumen.metainfo.xml /app/share/metainfo/io.github.Galactic721.lumen.metainfo.xml
+      - install -Dm644 data/io.github.Galactic721.lumen.svg /app/share/icons/hicolor/scalable/apps/io.github.Galactic721.lumen.svg
+    sources:
+      - type: dir
+        path: ..
+      - type: archive
+        dest: zig
+        only-arches:
+          - x86_64
+        url: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+        sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
